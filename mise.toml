@@ -1,0 +1,6 @@
+[settings]
+lockfile = true
+locked = true
+
+[tools]
+"aqua:golangci/golangci-lint" = "2.12.2"
