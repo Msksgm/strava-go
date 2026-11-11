@@ -4,3 +4,11 @@ locked = true
 
 [tools]
 "aqua:golangci/golangci-lint" = "2.12.2"
+
+[tasks.lint]
+description = "lint"
+run = "golangci-lint run"
+
+[tasks.fmt]
+description = "format"
+run = "golangci-lint fmt"
