@@ -56,16 +56,29 @@ func (c *Client) ListActivities(
 	}
 	defer resp.Body.Close() //nolint:errcheck // Response cleanup errors do not change the API result.
 
-	activities := make([]SummaryActivity, 0)
-	err = json.NewDecoder(resp.Body).Decode(&activities)
 	response := &Response{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header.Clone(),
 	}
-	if err != nil {
-		return nil, response, err
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		apiErr := &APIError{
+			StatusCode: resp.StatusCode,
+		}
+		if err := json.NewDecoder(resp.Body).Decode(apiErr); err != nil {
+			apiErr.Errors = nil
+			apiErr.Message = http.StatusText(resp.StatusCode)
+		}
+		if apiErr.Message == "" {
+			apiErr.Message = http.StatusText(resp.StatusCode)
+		}
+
+		return nil, response, apiErr
 	}
 
+	activities := make([]SummaryActivity, 0)
+	if err := json.NewDecoder(resp.Body).Decode(&activities); err != nil {
+		return nil, response, err
+	}
 	return activities, response, nil
 }
 

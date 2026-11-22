@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,96 @@ func TestListActivities(t *testing.T) {
 					activity.SportType == nil || *activity.SportType != "Run" {
 					t.Fatal("activity fields were not decoded correctly")
 				}
+			}
+		})
+	}
+}
+
+func TestListActivitiesAPIError(t *testing.T) {
+	cases := map[string]struct {
+		statusCode      int
+		body            string
+		expectedMessage string
+		expectedDetails []ErrorDetail
+	}{
+		"unauthorized": {
+			statusCode:      http.StatusUnauthorized,
+			body:            `{"message":"Authorization Error","errors":[{"resource":"AccessToken","field":"access_token","code":"invalid"}]}`,
+			expectedMessage: "Authorization Error",
+			expectedDetails: []ErrorDetail{{Resource: "AccessToken", Field: "access_token", Code: "invalid"}},
+		},
+		"rate limited": {
+			statusCode:      http.StatusTooManyRequests,
+			body:            `{"message":"Rate Limit Exceeded","errors":[{"resource":"Application","field":"rate limit","code":"exceeded"}]}`,
+			expectedMessage: "Rate Limit Exceeded",
+			expectedDetails: []ErrorDetail{{Resource: "Application", Field: "rate limit", Code: "exceeded"}},
+		},
+		"server error with HTML": {
+			statusCode:      http.StatusInternalServerError,
+			body:            `<html><body>Internal Server Error</body></html>`,
+			expectedMessage: "Internal Server Error",
+		},
+		"server error with empty body": {
+			statusCode:      http.StatusInternalServerError,
+			expectedMessage: "Internal Server Error",
+		},
+		"JSON without a message": {
+			statusCode:      http.StatusForbidden,
+			body:            `{"errors":[{"resource":"Activity","field":"activity:read_all","code":"missing"}]}`,
+			expectedMessage: "Forbidden",
+			expectedDetails: []ErrorDetail{{Resource: "Activity", Field: "activity:read_all", Code: "missing"}},
+		},
+		"invalid error detail discards partially decoded fields": {
+			statusCode:      http.StatusInternalServerError,
+			body:            `{"message":"unusable message","errors":[{"resource":"Activity"},{"code":123}]}`,
+			expectedMessage: "Internal Server Error",
+		},
+	}
+
+	for testName, tt := range cases {
+		t.Run(testName, func(t *testing.T) {
+			body := &activityTestBody{Reader: strings.NewReader(tt.body)}
+			headers := http.Header{"X-Readratelimit-Usage": {"100,1000"}}
+			client, err := NewClient(ClientConfig{
+				TokenSource: StaticTokenSource("test-token"),
+				HTTPClient: &http.Client{
+					Transport: activityTestTransport(func(req *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: tt.statusCode,
+							Header:     headers,
+							Body:       body,
+							Request:    req,
+						}, nil
+					}),
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			activities, response, err := client.ListActivities(context.Background(), ListActivitiesOptions{})
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("expected *APIError, got %T: %v", err, err)
+			}
+			if activities != nil {
+				t.Error("expected nil activities on API failure")
+			}
+			if apiErr.StatusCode != tt.statusCode || apiErr.Message != tt.expectedMessage {
+				t.Errorf("expected status %d and message %q, got %v", tt.statusCode, tt.expectedMessage, apiErr)
+			}
+			if !slices.Equal(apiErr.Errors, tt.expectedDetails) {
+				t.Errorf("expected error details %#v, got %#v", tt.expectedDetails, apiErr.Errors)
+			}
+			if response == nil || response.StatusCode != tt.statusCode {
+				t.Fatalf("expected response with status %d, got %v", tt.statusCode, response)
+			}
+			headers.Set("X-ReadRateLimit-Usage", "0,0")
+			if response.Header.Get("X-ReadRateLimit-Usage") != "100,1000" {
+				t.Error("API error response headers were not preserved independently")
+			}
+			if !body.closed {
+				t.Error("response body was not closed on API failure")
 			}
 		})
 	}
