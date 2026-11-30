@@ -3,6 +3,7 @@ package strava
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,6 +15,15 @@ func (c *Client) ListActivities(
 	ctx context.Context,
 	opts ListActivitiesOptions,
 ) ([]SummaryActivity, *Response, error) {
+	if opts.After != nil && opts.Before != nil && !opts.After.Before(*opts.Before) {
+		return nil, nil, &ValidationError{Field: "after", Message: fmt.Sprintf("must be earlier than before, got after=%s, before=%s", opts.After.Format(time.RFC3339Nano), opts.Before.Format(time.RFC3339Nano))}
+	}
+	if opts.Page < 0 {
+		return nil, nil, &ValidationError{Field: "page", Message: fmt.Sprintf("must be non-negative (0 uses the API default), got %d", opts.Page)}
+	}
+	if opts.PerPage < 0 || opts.PerPage > 200 {
+		return nil, nil, &ValidationError{Field: "per_page", Message: fmt.Sprintf("must be between 1 and 200, or 0 to use the API default, got %d", opts.PerPage)}
+	}
 	query := url.Values{}
 
 	if opts.After != nil {
@@ -89,4 +99,14 @@ type ListActivitiesOptions struct {
 	Before  *time.Time
 	Page    int
 	PerPage int
+}
+
+// ValidationError describes an invalid option.
+type ValidationError struct {
+	Field   string
+	Message string
+}
+
+func (e *ValidationError) Error() string {
+	return "strava: " + e.Field + ": " + e.Message
 }

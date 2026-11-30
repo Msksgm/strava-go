@@ -251,3 +251,84 @@ func (b *activityTestBody) Close() error {
 	b.closed = true
 	return nil
 }
+
+func TestListActivitiesInvalidOptions(t *testing.T) {
+	earlier := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	later := earlier.Add(time.Hour)
+
+	cases := map[string]struct {
+		opts          ListActivitiesOptions
+		expectedField string
+	}{
+		"negative Page": {
+			opts:          ListActivitiesOptions{Page: -1},
+			expectedField: "page",
+		},
+		"negative PerPage": {
+			opts:          ListActivitiesOptions{PerPage: -1},
+			expectedField: "per_page",
+		},
+		"exceed maximum of PerPage": {
+			opts:          ListActivitiesOptions{PerPage: 201},
+			expectedField: "per_page",
+		},
+		"After is equal to Before": {
+			opts:          ListActivitiesOptions{After: &earlier, Before: &earlier},
+			expectedField: "after",
+		},
+		"After is larger than Before": {
+			opts:          ListActivitiesOptions{After: &later, Before: &earlier},
+			expectedField: "after",
+		},
+	}
+
+	for testName, tt := range cases {
+		t.Run(testName, func(t *testing.T) {
+			calls := 0
+			tokenCalls := 0
+			client, err := NewClient(ClientConfig{
+				TokenSource: activityTestTokenSource(func(_ context.Context) (string, error) {
+					tokenCalls++
+					return "test-token", nil
+				}),
+				HTTPClient: &http.Client{
+					Transport: activityTestTransport(func(_ *http.Request) (*http.Response, error) {
+						calls++
+						return nil, errors.New("unexpected HTTP request")
+					}),
+				},
+			})
+			if err != nil {
+				t.Fatalf("failed to create client: %v", err)
+			}
+
+			activities, response, err := client.ListActivities(context.Background(), tt.opts)
+
+			var validationErr *ValidationError
+			if !errors.As(err, &validationErr) {
+				t.Fatalf("expected *ValidationError, got %T: %v", err, err)
+			}
+
+			if validationErr.Field != tt.expectedField {
+				t.Errorf("expected field %q, got %q", tt.expectedField, validationErr.Field)
+			}
+
+			if activities != nil || response != nil {
+				t.Error("expected nil activities and response on validation failure")
+			}
+
+			if calls != 0 {
+				t.Errorf("expected no HTTP requests, got %d", calls)
+			}
+			if tokenCalls != 0 {
+				t.Errorf("expected no token requests, got %d", tokenCalls)
+			}
+		})
+	}
+}
+
+type activityTestTokenSource func(context.Context) (string, error)
+
+func (f activityTestTokenSource) AccessToken(ctx context.Context) (string, error) {
+	return f(ctx)
+}
