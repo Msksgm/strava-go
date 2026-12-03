@@ -110,3 +110,34 @@ type ValidationError struct {
 func (e *ValidationError) Error() string {
 	return "strava: " + e.Field + ": " + e.Message
 }
+
+// ListAllActivitiesOptions specifies filters and page size for fetching all activities.
+type ListAllActivitiesOptions struct {
+	After   *time.Time
+	Before  *time.Time
+	PerPage int
+}
+
+// ListAllActivities retrieves all pages of activities for the authenticated athlete.
+func (c *Client) ListAllActivities(
+	ctx context.Context,
+	opts ListAllActivitiesOptions,
+) ([]SummaryActivity, *Response, error) {
+	allActivities := make([]SummaryActivity, 0)
+	for page := 1; ; page++ {
+		activities, response, err := c.ListActivities(ctx, ListActivitiesOptions{
+			After:   opts.After,
+			Before:  opts.Before,
+			Page:    page,
+			PerPage: opts.PerPage,
+		})
+		if err != nil {
+			return nil, response, err
+		}
+
+		if len(activities) == 0 {
+			return allActivities, response, nil
+		}
+		allActivities = append(allActivities, activities...)
+	}
+}
