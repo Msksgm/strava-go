@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Msksgm/strava-go"
+	"github.com/Msksgm/strava-go/internal/tracing"
 )
 
 // ActivitiesCmd groups the activity subcommands.
@@ -26,7 +27,13 @@ type ActivitiesListCmd struct {
 }
 
 // Run validates the activity listing time range.
-func (c *ActivitiesListCmd) Run(out io.Writer) error {
+func (c *ActivitiesListCmd) Run(ctx context.Context, out io.Writer) (err error) {
+	ctx, span := tracing.Tracer().Start(ctx, "activities_list")
+	defer func() {
+		tracing.SetSpanError(span, err)
+		span.End()
+	}()
+
 	errs := make([]error, 0, 2)
 	from, err := time.Parse(time.RFC3339, c.From)
 	if err != nil {
@@ -54,7 +61,7 @@ func (c *ActivitiesListCmd) Run(out io.Writer) error {
 	}
 
 	activities, _, err := client.ListAllActivities(
-		context.Background(),
+		ctx,
 		strava.ListAllActivitiesOptions{
 			Before: &until,
 			After:  &from,

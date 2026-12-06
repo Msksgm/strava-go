@@ -2,11 +2,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/alecthomas/kong"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
+	"github.com/Msksgm/strava-go/internal/tracing"
 
 	"github.com/Msksgm/strava-go/internal/cmd"
 )
@@ -16,11 +22,34 @@ var CLI struct {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	ctx := context.Background()
+	shutdown, err := tracing.Init(ctx, "strava-go")
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() { _ = shutdown(ctx) }()
+
+	ctx, span := tracing.Tracer().Start(ctx, "main")
+	defer span.End()
+
+	CLI.Activities.List.HTTPClient = &http.Client{
+		Timeout:   30 * time.Second,
+		Transport: otelhttp.NewTransport(http.DefaultTransport),
+	}
+
 	kongCtx := kong.Parse(&CLI,
+		kong.BindFor[context.Context](ctx),
 		kong.BindFor[io.Writer](os.Stdout),
 	)
 	if err := kongCtx.Run(); err != nil {
+		tracing.SetSpanError(span, err)
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }

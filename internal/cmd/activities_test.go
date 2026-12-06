@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -99,7 +100,7 @@ func TestActivitiesListCmdRun(t *testing.T) {
 			activitiesListCmd := ActivitiesListCmd{From: tt.from, Until: tt.until, HTTPClient: httpClient}
 
 			var out bytes.Buffer
-			err := activitiesListCmd.Run(&out)
+			err := activitiesListCmd.Run(context.Background(), &out)
 
 			if calls != len(tt.bodies) {
 				t.Errorf("expected %d requests, got %d", len(tt.bodies), calls)
@@ -170,7 +171,7 @@ func TestActivitiesListCmdRunAPIError(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			err := command.Run(&out)
+			err := command.Run(context.Background(), &out)
 
 			var apiErr *strava.APIError
 			if !errors.As(err, &apiErr) {
