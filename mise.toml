@@ -5,6 +5,10 @@ locked = true
 [tools]
 "aqua:golangci/golangci-lint" = "2.12.2"
 
+[tasks.build]
+description = "バイナリビルド"
+run = "go build -o strava ./cmd/strava"
+
 [tasks.lint]
 description = "lint"
 run = "golangci-lint run"

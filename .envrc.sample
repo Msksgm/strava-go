@@ -1,0 +1,5 @@
+# Strava
+export STRAVA_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
+# OpenTelemetry
+export STRAVA_GO_TRACER_EXPORTER="none"
+export STRAVA_GO_OTLP_ENDPOINT="http://localhost:4318/v1/traces"
