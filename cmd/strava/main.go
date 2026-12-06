@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/alecthomas/kong"
@@ -15,7 +16,9 @@ var CLI struct {
 }
 
 func main() {
-	kongCtx := kong.Parse(&CLI)
+	kongCtx := kong.Parse(&CLI,
+		kong.BindFor[io.Writer](os.Stdout),
+	)
 	if err := kongCtx.Run(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

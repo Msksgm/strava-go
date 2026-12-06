@@ -2,9 +2,15 @@
 package cmd
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
+
+	"github.com/Msksgm/strava-go"
 )
 
 // ActivitiesCmd groups the activity subcommands.
@@ -14,12 +20,13 @@ type ActivitiesCmd struct {
 
 // ActivitiesListCmd defines the flags for listing activities within a time range.
 type ActivitiesListCmd struct {
-	From  string `required:"" help:"Start time in RFC3339 format (inclusive)."`
-	Until string `required:"" help:"End time in RFC3339 format (exclusive)."`
+	From       string       `required:"" help:"Start time in RFC3339 format (inclusive)."`
+	Until      string       `required:"" help:"End time in RFC3339 format (exclusive)."`
+	HTTPClient *http.Client `kong:"-"`
 }
 
 // Run validates the activity listing time range.
-func (c *ActivitiesListCmd) Run() error {
+func (c *ActivitiesListCmd) Run(out io.Writer) error {
 	errs := make([]error, 0, 2)
 	from, err := time.Parse(time.RFC3339, c.From)
 	if err != nil {
@@ -35,5 +42,32 @@ func (c *ActivitiesListCmd) Run() error {
 	if !from.Before(until) {
 		return fmt.Errorf("until %v must be after from %v", until, from)
 	}
+
+	token, err := loadAccessToken()
+	if err != nil {
+		return err
+	}
+
+	client, err := strava.NewClient(strava.ClientConfig{HTTPClient: c.HTTPClient, TokenSource: strava.StaticTokenSource(token)})
+	if err != nil {
+		return err
+	}
+
+	activities, _, err := client.ListAllActivities(
+		context.Background(),
+		strava.ListAllActivitiesOptions{
+			Before: &until,
+			After:  &from,
+		},
+	)
+	if err != nil {
+		return fmt.Errorf("failed to list activities: %w", err)
+	}
+
+	encoder := json.NewEncoder(out)
+	if err := encoder.Encode(activities); err != nil {
+		return fmt.Errorf("failed to write activities: %w", err)
+	}
+
 	return nil
 }
