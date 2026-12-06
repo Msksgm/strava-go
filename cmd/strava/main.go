@@ -32,10 +32,15 @@ func run() int {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	defer func() { _ = shutdown(ctx) }()
 
 	ctx, span := tracing.Tracer().Start(ctx, "main")
-	defer span.End()
+	finish := func() {
+		span.End()
+		if err := shutdown(ctx); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "failed to shut down tracing:", err)
+		}
+	}
+	defer finish()
 
 	CLI.Activities.List.HTTPClient = &http.Client{
 		Timeout:   30 * time.Second,
@@ -45,6 +50,16 @@ func run() int {
 	kongCtx := kong.Parse(&CLI,
 		kong.BindFor[context.Context](ctx),
 		kong.BindFor[io.Writer](os.Stdout),
+		kong.Exit(func(code int) {
+			if code != 0 {
+				tracing.SetSpanError(
+					span,
+					fmt.Errorf("command exited with status %d", code),
+				)
+			}
+			finish()
+			os.Exit(code)
+		}),
 	)
 	if err := kongCtx.Run(); err != nil {
 		tracing.SetSpanError(span, err)
