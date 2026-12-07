@@ -4,6 +4,7 @@ locked = true
 
 [tools]
 "aqua:golangci/golangci-lint" = "2.12.2"
+"aqua:goreleaser/goreleaser" = "2.17.0"
 
 [tasks.build]
 description = "バイナリビルド"
