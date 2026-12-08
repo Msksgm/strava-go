@@ -3,7 +3,7 @@ lockfile = true
 locked = true
 
 [tools]
-"aqua:golangci/golangci-lint" = "2.12.2"
+"aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:goreleaser/goreleaser" = "2.17.0"
 
 [tasks.build]
