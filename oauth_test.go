@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 )
@@ -197,5 +198,99 @@ func TestOAuthTokenSourceAccessToken(t *testing.T) {
 				t.Fatalf("expected %d requests, got %d", tt.expectedHTTPCalls, calls)
 			}
 		})
+	}
+}
+
+func TestOAuthTokenSourceRefreshesExpiredToken(t *testing.T) {
+	config := &OAuthConfig{
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+		RefreshToken: "test-refresh-token",
+	}
+
+	source, err := NewOAuthTokenSource(config)
+	if err != nil {
+		t.Fatalf("failed to create token source: %v", err)
+	}
+
+	calls := 0
+	httpClient := &http.Client{
+		Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if calls > 2 {
+				return nil, fmt.Errorf(
+					"expected at most %d requests, got %d", 2, calls)
+			}
+			if req.Method != http.MethodPost {
+				t.Errorf("expected method=%q, got %q", http.MethodPost, req.Method)
+			}
+
+			expectedURL := "https://www.strava.com/oauth/token"
+			if req.URL.String() != expectedURL {
+				t.Errorf("expected URL=%q, got %q", expectedURL, req.URL.String())
+			}
+			if err := req.ParseForm(); err != nil {
+				return nil, fmt.Errorf("failed to parse request form: %w", err)
+			}
+
+			expectedForm := map[string]string{
+				"grant_type":    "refresh_token",
+				"client_id":     config.ClientID,
+				"client_secret": config.ClientSecret,
+				"refresh_token": config.RefreshToken,
+			}
+			if calls == 2 {
+				expectedForm["refresh_token"] = "updated-refresh-token"
+			}
+
+			for key, expected := range expectedForm {
+				if got := req.PostForm.Get(key); got != expected {
+					t.Errorf("expected form %s=%q, got %q", key, expected, got)
+				}
+			}
+
+			var responseBody string
+			if calls == 1 {
+				responseBody = "{\"access_token\":\"first-access-token\",\"refresh_token\":\"updated-refresh-token\",\"expires_in\":3600}"
+			} else {
+				responseBody = "{\"access_token\":\"second-access-token\",\"refresh_token\":\"next-refresh-token\",\"expires_in\":3600}"
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(responseBody)),
+				Request:    req,
+			}, nil
+		}),
+	}
+	ctx := context.WithValue(
+		context.Background(),
+		oauth2.HTTPClient,
+		httpClient,
+	)
+	token, err := source.AccessToken(ctx)
+	if err != nil {
+		t.Fatalf("failed to get access token: %v", err)
+	}
+	if token != "first-access-token" {
+		t.Fatalf("expected token=%q, got %q", "first-access-token", token)
+	}
+
+	state, ok := source.(*oauthTokenSource)
+	if !ok {
+		t.Fatalf("expected *oauthTokenSource, got %T", source)
+	}
+
+	state.token.Expiry = time.Now().Add(-time.Hour)
+
+	token, err = source.AccessToken(ctx)
+	if err != nil {
+		t.Fatalf("failed to refresh access token: %v", err)
+	}
+	if token != "second-access-token" {
+		t.Errorf("expected token=%q, got %q", "second-access-token", token)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 requests, got %d", calls)
 	}
 }
