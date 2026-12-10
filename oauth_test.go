@@ -1,8 +1,15 @@
 package strava
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 func TestNewOAuthTokenSource(t *testing.T) {
@@ -89,6 +96,105 @@ func TestNewOAuthTokenSource(t *testing.T) {
 				if validationErr.Field != tt.expectedField {
 					t.Errorf("expected field=%q, got %q", tt.expectedField, validationErr.Field)
 				}
+			}
+		})
+	}
+}
+
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (f testTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestOAuthTokenSourceAccessToken(t *testing.T) {
+	config := &OAuthConfig{
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+		RefreshToken: "test-refresh-token",
+	}
+
+	cases := map[string]struct {
+		accessTokenCalls  int
+		expectedHTTPCalls int
+		expectedToken     string
+	}{
+		"fetches an access token on first call": {
+			accessTokenCalls:  1,
+			expectedHTTPCalls: 1,
+			expectedToken:     "test-access-token",
+		},
+		"reuses a valid access token": {
+			accessTokenCalls:  2,
+			expectedHTTPCalls: 1,
+			expectedToken:     "test-access-token",
+		},
+	}
+
+	for testName, tt := range cases {
+		t.Run(testName, func(t *testing.T) {
+			oauthTokenSource, err := NewOAuthTokenSource(config)
+			if err != nil {
+				t.Fatalf("failed to create token source: %v", err)
+			}
+
+			calls := 0
+			httpClient := &http.Client{
+				Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+					calls++
+					if calls > tt.expectedHTTPCalls {
+						return nil, fmt.Errorf(
+							"expected at most %d requests, got %d", 1, calls)
+					}
+					if req.Method != http.MethodPost {
+						t.Errorf("expected method=%q, got %q", http.MethodPost, req.Method)
+					}
+
+					expectedURL := "https://www.strava.com/oauth/token"
+					if req.URL.String() != expectedURL {
+						t.Errorf("expected URL=%q, got %q", expectedURL, req.URL.String())
+					}
+					if err := req.ParseForm(); err != nil {
+						return nil, fmt.Errorf("failed to parse request form: %w", err)
+					}
+
+					expectedForm := map[string]string{
+						"grant_type":    "refresh_token",
+						"client_id":     config.ClientID,
+						"client_secret": config.ClientSecret,
+						"refresh_token": config.RefreshToken,
+					}
+
+					for key, expected := range expectedForm {
+						if got := req.PostForm.Get(key); got != expected {
+							t.Errorf("expected form %s=%q, got %q", key, expected, got)
+						}
+					}
+
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(strings.NewReader("{\"access_token\":\"test-access-token\",\"expires_in\":3600}")),
+						Request:    req,
+					}, nil
+				}),
+			}
+			ctx := context.WithValue(
+				context.Background(),
+				oauth2.HTTPClient,
+				httpClient,
+			)
+			for range tt.accessTokenCalls {
+				token, err := oauthTokenSource.AccessToken(ctx)
+				if err != nil {
+					t.Fatalf("failed to get access token: %v", err)
+				}
+				if token != tt.expectedToken {
+					t.Errorf("expected token=%q, got %q", "test-access-token", token)
+				}
+			}
+
+			if calls != tt.expectedHTTPCalls {
+				t.Fatalf("expected %d requests, got %d", tt.expectedHTTPCalls, calls)
 			}
 		})
 	}
