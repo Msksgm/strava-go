@@ -294,3 +294,60 @@ func TestOAuthTokenSourceRefreshesExpiredToken(t *testing.T) {
 		t.Fatalf("expected 2 requests, got %d", calls)
 	}
 }
+
+func TestOAuthTokenSourcePreservesTokenOnRefreshError(t *testing.T) {
+	config := &OAuthConfig{
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+		RefreshToken: "test-refresh-token",
+	}
+
+	source, err := NewOAuthTokenSource(config)
+	if err != nil {
+		t.Fatalf("failed to create token source: %v", err)
+	}
+
+	state, ok := source.(*oauthTokenSource)
+	if !ok {
+		t.Fatalf("expected *oauthTokenSource, got %T", source)
+	}
+
+	state.token.AccessToken = "previous-access-token"
+	state.token.Expiry = time.Now().Add(-time.Hour)
+
+	before := *state.token
+
+	expectedErr := errors.New("token refresh failed")
+	calls := 0
+	httpClient := &http.Client{
+		Transport: testTransport(func(_ *http.Request) (*http.Response, error) {
+			calls++
+			return nil, expectedErr
+		}),
+	}
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, httpClient)
+
+	token, err := source.AccessToken(ctx)
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("expected refresh error %v, got %v", expectedErr, err)
+	}
+	if token != "" {
+		t.Errorf("expected an empty access token on error, got %q", token)
+	}
+	if calls != 1 {
+		t.Errorf("expected 1 request, got %d", calls)
+	}
+
+	if state.token == nil {
+		t.Fatal("expected the stored token to be preserved, got nil")
+	}
+	if state.token.AccessToken != before.AccessToken {
+		t.Errorf("expected access token=%q, got %q", before.AccessToken, state.token.AccessToken)
+	}
+	if state.token.RefreshToken != before.RefreshToken {
+		t.Errorf("expected refresh token=%q, got %q", before.RefreshToken, state.token.RefreshToken)
+	}
+	if !state.token.Expiry.Equal(before.Expiry) {
+		t.Errorf("expected expiry=%v, got %v", before.Expiry, state.token.Expiry)
+	}
+}
