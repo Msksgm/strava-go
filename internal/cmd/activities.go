@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/Msksgm/strava-go"
 	"github.com/Msksgm/strava-go/internal/tracing"
 )
@@ -50,12 +52,21 @@ func (c *ActivitiesListCmd) Run(ctx context.Context, out io.Writer) (err error) 
 		return fmt.Errorf("until %v must be after from %v", until, from)
 	}
 
-	token, err := loadAccessToken()
+	tokenSource, err := loadTokenSource()
 	if err != nil {
 		return err
 	}
 
-	client, err := strava.NewClient(strava.ClientConfig{HTTPClient: c.HTTPClient, TokenSource: strava.StaticTokenSource(token)})
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, httpClient)
+
+	client, err := strava.NewClient(strava.ClientConfig{
+		HTTPClient:  httpClient,
+		TokenSource: tokenSource,
+	})
 	if err != nil {
 		return err
 	}

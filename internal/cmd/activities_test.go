@@ -7,8 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/Msksgm/strava-go"
 )
@@ -125,6 +131,131 @@ func TestActivitiesListCmdRun(t *testing.T) {
 type testPage struct {
 	statusCode int
 	body       string
+}
+
+func TestActivitiesListCmdRunOAuth(t *testing.T) {
+	t.Setenv("STRAVA_ACCESS_TOKEN", "")
+	if err := os.Unsetenv("STRAVA_ACCESS_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRAVA_CLIENT_ID", "test-client-id")
+	t.Setenv("STRAVA_CLIENT_SECRET", "test-client-secret")
+	t.Setenv("STRAVA_REFRESH_TOKEN", "test-initial-refresh-token")
+	dir := filepath.Join(t.TempDir(), "strava-go")
+	t.Setenv("STRAVA_GO_CONFIG_DIR", dir)
+	tokenPath := filepath.Join(dir, "tokens.json")
+
+	tokenCalls := 0
+	activityCalls := 0
+	pages := []string{`[{"id":1}]`, `[]`}
+	httpClient := &http.Client{
+		Transport: testTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Scheme != "https" || req.URL.Host != "www.strava.com" {
+				return nil, fmt.Errorf("unexpected request URL: %s", req.URL)
+			}
+			var body string
+			switch req.URL.Path {
+			case "/oauth/token":
+				tokenCalls++
+				if tokenCalls > 1 {
+					return nil, errors.New("unexpected additional token refresh")
+				}
+				if req.Method != http.MethodPost {
+					return nil, fmt.Errorf("expected token request method=%q, got %q", http.MethodPost, req.Method)
+				}
+				if err := req.ParseForm(); err != nil {
+					return nil, fmt.Errorf("failed to parse token request: %w", err)
+				}
+				expectedForm := map[string]string{
+					"grant_type":    "refresh_token",
+					"client_id":     "test-client-id",
+					"client_secret": "test-client-secret",
+					"refresh_token": "test-initial-refresh-token",
+				}
+				for key, expected := range expectedForm {
+					if req.PostForm.Get(key) != expected {
+						t.Errorf("unexpected value for token request field %s", key)
+					}
+				}
+				body = `{"access_token":"test-access-token","token_type":"Bearer","refresh_token":"test-updated-refresh-token","expires_in":3600}`
+			case "/api/v3/athlete/activities":
+				activityCalls++
+				if activityCalls > len(pages) {
+					return nil, fmt.Errorf("expected at most %d activity requests, got %d", len(pages), activityCalls)
+				}
+				if req.Method != http.MethodGet {
+					return nil, fmt.Errorf("expected activity request method=%q, got %q", http.MethodGet, req.Method)
+				}
+				if req.Header.Get("Authorization") != "Bearer test-access-token" {
+					t.Error("activity request did not use the OAuth access token")
+				}
+				if got := req.URL.Query().Get("page"); got != strconv.Itoa(activityCalls) {
+					t.Errorf("expected page=%d, got %q", activityCalls, got)
+				}
+				if activityCalls == 1 {
+					saved, err := loadTokenFile(tokenPath)
+					if err != nil {
+						return nil, fmt.Errorf("tokens were not saved before fetching activities: %w", err)
+					}
+					if saved.RefreshToken != "test-updated-refresh-token" {
+						t.Error("the rotated refresh token was not saved before fetching activities")
+					}
+				}
+				body = pages[activityCalls-1]
+			default:
+				return nil, fmt.Errorf("unexpected request path: %s", req.URL.Path)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	// Fail locally if Run does not supply its HTTP client for token refresh.
+	fallbackClient := &http.Client{
+		Transport: testTransport(func(_ *http.Request) (*http.Response, error) {
+			return nil, errors.New("token request bypassed the command HTTP client")
+		}),
+	}
+	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, fallbackClient)
+	startedAt := time.Now()
+
+	// Each Run loads a new TokenSource; the second run must reuse the saved file.
+	for run := 1; run <= 2; run++ {
+		activityCalls = 0
+		command := ActivitiesListCmd{
+			From:       "2023-11-14T22:13:20Z",
+			Until:      "2023-11-15T22:13:20Z",
+			HTTPClient: httpClient,
+		}
+		var out bytes.Buffer
+		if err := command.Run(ctx, &out); err != nil {
+			t.Fatalf("run %d failed: %v", run, err)
+		}
+		if got := out.String(); got != "[{\"id\":1}]\n" {
+			t.Errorf("run %d: expected activity JSON, got %q", run, got)
+		}
+		if tokenCalls != 1 {
+			t.Errorf("run %d: expected 1 total token request, got %d", run, tokenCalls)
+		}
+		if activityCalls != len(pages) {
+			t.Errorf("run %d: expected %d activity requests, got %d", run, len(pages), activityCalls)
+		}
+
+		saved, err := loadTokenFile(tokenPath)
+		if err != nil {
+			t.Fatalf("run %d: failed to load saved tokens: %v", run, err)
+		}
+		if saved.AccessToken != "test-access-token" || saved.RefreshToken != "test-updated-refresh-token" || saved.TokenType != "Bearer" {
+			t.Errorf("run %d: saved tokens do not match the OAuth response", run)
+		}
+		if saved.Expiry.Before(startedAt.Add(time.Hour)) || saved.Expiry.After(time.Now().Add(time.Hour)) {
+			t.Errorf("run %d: expected saved expiry approximately one hour after token acquisition, got %v", run, saved.Expiry)
+		}
+	}
 }
 
 func TestActivitiesListCmdRunAPIError(t *testing.T) {
